@@ -71,8 +71,10 @@ options = vision.GestureRecognizerOptions(
 )
 
 # じゃんけんの状態管理用変数
-state = "IDLE"  # ゲーム状態（"IDLE": 待機, "COUNTDOWN": 掛け声中, "RESULT": 結果表示）
+state = "IDLE"  # ゲーム状態（"IDLE": 待機, "COUNTDOWN": 掛け声中, "DRAW_WAIT": あいこ後の自動再戦待ち, "RESULT": 結果表示）
 countdown_start = 0.0  # カウントダウン開始時刻（秒）
+draw_wait_start = 0.0  # あいこ表示を開始した時刻（秒）
+is_aiko = False  # あいこからの再戦中かどうかのフラグ
 fixed_player_hand = None  # 勝負で確定したプレイヤーの手
 cpu_hand = None  # 相手（CPU）の出した手
 result_text = "Spaceキーでじゃんけん！"  # 画面に表示する案内・結果メッセージ
@@ -153,26 +155,48 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
             elapsed = time.monotonic() - countdown_start  # 開始からの経過時間（秒）を計算
             cpu_hand = HANDS[int(elapsed * 10) % len(HANDS)]  # 0.1秒ごとに相手の手（✊・✌️・✋）を切り替え表示
 
-            if elapsed < 0.8:  # 0.8秒未満
-                result_text = "じゃん..."  # 掛け声1
-            elif elapsed < 1.6:  # 0.8秒〜1.6秒未満
-                result_text = "けん..."  # 掛け声2
-            else:  # 1.6秒以降
-                result_text = "ぽん！"  # 掛け声3
+            if is_aiko:  # あいこからの連続勝負の場合
+                if elapsed < 1.0:  # 1.0秒未満
+                    result_text = "あいこで..."  # あいこ掛け声1
+                else:  # 1.0秒以降
+                    result_text = "しょ！"  # あいこ掛け声2
+                judge_time = 1.2  # 判定開始タイミング（秒）
+            else:  # 通常のじゃんけんの場合
+                if elapsed < 0.8:  # 0.8秒未満
+                    result_text = "じゃん..."  # 掛け声1
+                elif elapsed < 1.6:  # 0.8秒〜1.6秒未満
+                    result_text = "けん..."  # 掛け声2
+                else:  # 1.6秒以降
+                    result_text = "ぽん！"  # 掛け声3
+                judge_time = 1.8  # 判定開始タイミング（秒）
 
-            if elapsed >= 1.8:  # 1.8秒経過したら判定を行う
+            if elapsed >= judge_time:  # 判定タイミングに到達したら勝敗を判定
                 if current_hand is not None:  # プレイヤーの手が認識できている場合
                     fixed_player_hand = current_hand  # プレイヤーの手を確定
                     cpu_hand = random.choice(HANDS)  # 相手の手を✋・✊・✌️からランダム決定
                     outcome = judge_janken(fixed_player_hand, cpu_hand)  # 勝敗を判定
                     score[outcome] += 1  # スコアを更新
-                    result_text = {"win": "あなたの勝ち！", "lose": "あなたの負け...", "draw": "あいこ！"}[outcome]  # 結果メッセージを設定
-                    state = "RESULT"  # 結果表示状態へ移行
-                elif elapsed >= 2.8:  # 2.8秒待っても手が認識できなかった場合
+                    if outcome == "draw":  # あいこの場合は勝負が決まるまで自動で続行
+                        result_text = "あいこ！もう一回！"  # あいこメッセージを設定
+                        is_aiko = True  # 次は「あいこで...しょ！」にする
+                        draw_wait_start = time.monotonic()  # あいこ表示の開始時刻を記録
+                        state = "DRAW_WAIT"  # 少し待ってから自動でカウントダウンへ戻す状態へ移行
+                    else:  # 勝ち・負けが決まった場合
+                        result_text = {"win": "あなたの勝ち！", "lose": "あなたの負け..."}[outcome]  # 勝敗メッセージを設定
+                        is_aiko = False  # あいこフラグをリセット
+                        state = "RESULT"  # 結果表示状態へ移行
+                elif elapsed >= judge_time + 1.0:  # 猶予時間（+1.0秒）を過ぎても手が認識できなかった場合
                     fixed_player_hand = None  # プレイヤーの手をクリア
                     cpu_hand = None  # 相手の手をクリア
+                    is_aiko = False  # あいこフラグをリセット
                     result_text = "手が認識できませんでした"  # エラーメッセージを設定
                     state = "IDLE"  # 待機状態へ戻す
+
+        elif state == "DRAW_WAIT":  # あいこ結果を一瞬見せてから自動で「あいこでしょ！」に入る状態
+            if time.monotonic() - draw_wait_start >= 1.0:  # 1.0秒表示したら自動で次のカウントダウンへ
+                state = "COUNTDOWN"  # カウントダウン状態へ移行
+                countdown_start = time.monotonic()  # カウントダウン開始時刻を更新
+                fixed_player_hand = None  # 前回のプレイヤーの手をリセット
 
         # じゃんけんのUI（相手の手の✋・✊・✌️や結果）をフレームに重ねて描画
         frame = draw_janken_ui(frame, state, fixed_player_hand, cpu_hand, result_text, score)
@@ -181,13 +205,15 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
         key = cv2.waitKey(1) & 0xFF  # 1ミリ秒キー入力を待機
         if key == ord("q"):  # Qキーで終了
             break
-        elif key == ord(" ") and state != "COUNTDOWN":  # Spaceキーでじゃんけん開始
+        elif key == ord(" ") and state not in ("COUNTDOWN", "DRAW_WAIT"):  # 対戦中以外にSpaceキーでじゃんけん開始
             state = "COUNTDOWN"  # カウントダウン状態へ移行
             countdown_start = time.monotonic()  # 開始時刻を記録
+            is_aiko = False  # 新規勝負なのであいこフラグをリセット
             fixed_player_hand = None  # 前回のプレイヤーの手をリセット
         elif key == ord("r"):  # Rキーでスコアと状態をリセット
             score = {"win": 0, "lose": 0, "draw": 0}  # スコアを0に戻す
             state = "IDLE"  # 待機状態に戻す
+            is_aiko = False  # あいこフラグをリセット
             fixed_player_hand = None  # プレイヤーの手をクリア
             cpu_hand = None  # 相手の手をクリア
             result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
