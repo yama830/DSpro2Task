@@ -5,10 +5,9 @@ import time  # タイムスタンプ生成やカウントダウン計測に使�
 
 import cv2  # カメラ映像の取得・描画・ウィンドウ表示を行うOpenCVライブラリ
 import mediapipe as mp  # 手の骨格検出・ジェスチャー認識を行うMediaPipeライブラリ
-import numpy as np  # OpenCVとPillow間で画像配列を変換するためのライブラリ
 from huggingface_hub import hf_hub_download  # Hugging Faceからモデルをダウンロードする関数
 from mediapipe.tasks.python import BaseOptions, vision  # MediaPipe Tasks APIの設定とVisionモジュール
-from PIL import Image, ImageDraw, ImageFont  # 日本語や絵文字（✋・✊・✌️）を描画するためのPillowライブラリ
+from ui import draw_janken_ui, draw_start_screen  # スタート画面とじゃんけんUIを描画する自作モジュール
 
 # MediaPipeのジェスチャー名 -> じゃんけんの手（絵文字）への対応表
 GESTURE_TO_HAND = {
@@ -17,10 +16,6 @@ GESTURE_TO_HAND = {
     "Open_Palm": "✋",  # 開いた手のひら -> パー
 }
 HANDS = ["✊", "✌️", "✋"]  # 相手（CPU）が出す手の候補リスト
-
-# macOS用の日本語フォントとカラー絵文字フォントを読み込む
-jp_font = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 28)  # 日本語テキスト用フォント
-emoji_font = ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc", 96)  # 相手・自分の手を表示する絵文字フォント
 
 # 音声ファイル（audioフォルダ内）のパス設定
 AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio")  # このスクリプトと同じ階層にあるaudioフォルダのパス
@@ -46,29 +41,6 @@ def judge_janken(player_hand, cpu_hand):  # プレイヤーと相手の手から
     return "lose"  # それ以外は負けを返す
 
 
-def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score):  # じゃんけんのUI（相手の手や結果）をフレームに描画する関数
-    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA")  # OpenCV(BGR)画像をPillow(RGBA)画像に変換
-    overlay = Image.new("RGBA", pil_img.size, (0, 0, 0, 0))  # 半透明パネルを描くための透明レイヤーを作成
-    draw = ImageDraw.Draw(overlay)  # レイヤー用の描画オブジェクトを作成
-
-    draw.rounded_rectangle((15, 15, 430, 265), radius=16, fill=(20, 20, 30, 190))  # 左上に半透明の背景パネルを描画
-    score_str = f"勝ち:{score['win']}  負け:{score['lose']}  あいこ:{score['draw']}"  # スコア文字列を作成
-    draw.text((30, 28), score_str, font=jp_font, fill=(255, 255, 255, 255))  # パネル上部にスコアを描画
-
-    draw.text((30, 72), "相手の手:", font=jp_font, fill=(220, 220, 220, 255))  # 「相手の手:」ラベルを描画
-    if cpu_hand:  # 相手の手が決まっている（またはカウントダウン中の）場合
-        draw.text((175, 65), cpu_hand, font=emoji_font, embedded_color=True)  # 相手の手（✋・✊・✌️）をカラー絵文字で描画
-
-    if player_hand:  # 自分の手が決まっている場合
-        draw.text((300, 65), player_hand, font=emoji_font, embedded_color=True)  # 自分の手も並べて描画
-
-    draw.text((30, 180), result_text, font=jp_font, fill=(255, 230, 90, 255))  # 掛け声や勝敗メッセージを描画
-    draw.text((30, 222), "[Space]開始 [R]リセット [Q]終了", font=jp_font, fill=(180, 220, 255, 255))  # 操作ガイドを描画
-
-    composed = Image.alpha_composite(pil_img, overlay).convert("RGB")  # カメラ映像とUIレイヤーを合成してRGBに変換
-    return cv2.cvtColor(np.array(composed), cv2.COLOR_RGB2BGR)  # OpenCV用のBGR配列に戻して返す
-
-
 # gesture_recognizer.taskをhuggingfaceからダウンロードする
 model_path = hf_hub_download(
     repo_id="litert-community/MediaPipe-GestureRecognizer",  # モデルのリポジトリID
@@ -88,7 +60,7 @@ options = vision.GestureRecognizerOptions(
 )
 
 # じゃんけんの状態管理用変数
-state = "IDLE"  # ゲーム状態（"IDLE": 待機, "COUNTDOWN": 掛け声中, "DRAW_WAIT": あいこ後の自動再戦待ち, "RESULT": 結果表示）
+state = "START"  # ゲーム状態（"START": スタート画面, "IDLE": 待機, "COUNTDOWN": 掛け声中, "DRAW_WAIT": あいこ後の自動再戦待ち, "RESULT": 結果表示）
 countdown_start = 0.0  # カウントダウン開始時刻（秒）
 draw_wait_start = 0.0  # あいこ表示を開始した時刻（秒）
 is_aiko = False  # あいこからの再戦中かどうかのフラグ
@@ -107,6 +79,17 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
 
         if not rat:  # 読み込みに失敗したらループ終了
             break
+
+        # スタート画面表示中の処理
+        if state == "START":  # スタート画面の場合
+            frame = draw_start_screen(frame)  # ui.pyのスタート画面を描画
+            cv2.imshow("Mediapipe gesture and hand landmarks", frame)  # ウィンドウに表示
+            key = cv2.waitKey(1) & 0xFF  # キー入力を待機
+            if key == ord("q"):  # Qキーで終了
+                break
+            elif key in (13, ord(" ")):  # Enterキー(13)またはSpaceキーでゲーム画面へ移行
+                state = "IDLE"  # 待機画面（カメラ対戦画面）へ切り替え
+            continue  # スタート画面中は推論をスキップして次のフレームへ
 
         # BGR -> RGBに変換して Mediapipe用のImageを作成
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV(BGR)をMediaPipe用(RGB)に変換
@@ -230,6 +213,12 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
             countdown_start = time.monotonic()  # 開始時刻を記録
             is_aiko = False  # 新規勝負なのであいこフラグをリセット
             fixed_player_hand = None  # 前回のプレイヤーの手をリセット
+        elif key == 27:  # Escキー(27)でスタート画面へ戻る
+            state = "START"  # スタート画面へ移行
+            is_aiko = False  # あいこフラグをリセット
+            fixed_player_hand = None  # プレイヤーの手をクリア
+            cpu_hand = None  # 相手の手をクリア
+            result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
         elif key == ord("r"):  # Rキーでスコアと状態をリセット
             score = {"win": 0, "lose": 0, "draw": 0}  # スコアを0に戻す
             state = "IDLE"  # 待機状態に戻す
