@@ -1,4 +1,6 @@
+import os  # 音声ファイルのパス作成と存在確認に使う標準ライブラリ
 import random  # 相手の手をランダムに選ぶための標準ライブラリ
+import subprocess  # カメラを止めずにバックグラウンドで音声再生するための標準ライブラリ
 import time  # タイムスタンプ生成やカウントダウン計測に使う標準ライブラリ
 
 import cv2  # カメラ映像の取得・描画・ウィンドウ表示を行うOpenCVライブラリ
@@ -19,6 +21,21 @@ HANDS = ["✊", "✌️", "✋"]  # 相手（CPU）が出す手の候補リス�
 # macOS用の日本語フォントとカラー絵文字フォントを読み込む
 jp_font = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 28)  # 日本語テキスト用フォント
 emoji_font = ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc", 96)  # 相手・自分の手を表示する絵文字フォント
+
+# 音声ファイル（audioフォルダ内）のパス設定
+AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio")  # このスクリプトと同じ階層にあるaudioフォルダのパス
+AUDIO_FILES = {  # イベント名とWAVファイル名の対応表
+    "start": os.path.join(AUDIO_DIR, "start.wav"),  # じゃんけん開始時の音声
+    "aiko": os.path.join(AUDIO_DIR, "aiko.wav"),  # あいこのときの音声
+    "win": os.path.join(AUDIO_DIR, "win.wav"),  # 自分が勝ちのときの音声
+    "lose": os.path.join(AUDIO_DIR, "lose.wav"),  # 自分が負けのときの音声
+}
+
+
+def play_sound(name):  # 指定したイベントのWAV音声を非同期（映像を止めずに）で再生する関数
+    path = AUDIO_FILES.get(name)  # イベント名に対応するファイルパスを取得
+    if path and os.path.exists(path):  # ファイルが存在する場合のみ再生
+        subprocess.Popen(["afplay", path])  # macOS標準のafplayコマンドを別プロセスで起動して再生
 
 
 def judge_janken(player_hand, cpu_hand):  # プレイヤーと相手の手から勝敗を判定する関数
@@ -177,11 +194,13 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
                     outcome = judge_janken(fixed_player_hand, cpu_hand)  # 勝敗を判定
                     score[outcome] += 1  # スコアを更新
                     if outcome == "draw":  # あいこの場合は勝負が決まるまで自動で続行
+                        play_sound("aiko")  # あいこ時の音声（aiko.wav）を再生
                         result_text = "あいこ！もう一回！"  # あいこメッセージを設定
                         is_aiko = True  # 次は「あいこで...しょ！」にする
                         draw_wait_start = time.monotonic()  # あいこ表示の開始時刻を記録
                         state = "DRAW_WAIT"  # 少し待ってから自動でカウントダウンへ戻す状態へ移行
                     else:  # 勝ち・負けが決まった場合
+                        play_sound(outcome)  # 勝ちならwin.wav、負けならlose.wavを再生
                         result_text = {"win": "あなたの勝ち！", "lose": "あなたの負け..."}[outcome]  # 勝敗メッセージを設定
                         is_aiko = False  # あいこフラグをリセット
                         state = "RESULT"  # 結果表示状態へ移行
@@ -206,6 +225,7 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
         if key == ord("q"):  # Qキーで終了
             break
         elif key == ord(" ") and state not in ("COUNTDOWN", "DRAW_WAIT"):  # 対戦中以外にSpaceキーでじゃんけん開始
+            play_sound("start")  # じゃんけん開始時の音声（start.wav）を再生
             state = "COUNTDOWN"  # カウントダウン状態へ移行
             countdown_start = time.monotonic()  # 開始時刻を記録
             is_aiko = False  # 新規勝負なのであいこフラグをリセット

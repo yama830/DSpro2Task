@@ -2,6 +2,10 @@ import os
 import pyttsx3
 from pydub import AudioSegment
 
+# 保存先のaudioフォルダを指定（無ければ作成）
+audio_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio")
+os.makedirs(audio_dir, exist_ok=True)
+
 engine = pyttsx3.init()
 voices = engine.getProperty("voices")
 
@@ -31,18 +35,19 @@ phrases = {
     "lose": "あなたの負け！",
 }
 
-# 1. AIFFファイルを1つずつ保存
+# 1. AIFFファイルをすべてキューに登録し、まとめて1回runAndWait()で保存
 for name, text in phrases.items():
-    aiff_path = f"{name}.aiff"
+    aiff_path = os.path.join(audio_dir, f"{name}.aiff")
     engine.save_to_file(text, aiff_path)
-    engine.runAndWait()
+engine.runAndWait()
 
 # 2. WAVに変換し、元のAIFFファイルを削除
 for name in phrases:
-    aiff_path = f"{name}.aiff"
-    wav_path = f"{name}.wav"
+    aiff_path = os.path.join(audio_dir, f"{name}.aiff")
+    wav_path = os.path.join(audio_dir, f"{name}.wav")
 
     if os.path.exists(aiff_path):
         sound = AudioSegment.from_file(aiff_path, format="aiff")
         sound.export(wav_path, format="wav")
         os.remove(aiff_path)
+        print(f"生成完了: {wav_path} ({os.path.getsize(wav_path)} bytes)")
