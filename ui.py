@@ -37,6 +37,13 @@ def draw_centered_text(draw, center_x, y, text, font, fill=(255, 255, 255, 255),
         draw.text((x, y), text, font=font, fill=fill)  # 指定色で描画
 
 
+def draw_centered_in_box(draw, center_x, y0, box_h, text, font, fill=(255, 255, 255, 255), embedded_color=False):  # 指定した縦範囲(y0〜y0+box_h)の上下中央かつ横中央に描画する関数
+    bbox = draw.textbbox((0, 0), text, font=font)  # テキストの描画範囲を取得
+    text_h = bbox[3] - bbox[1]  # テキストの高さを計算
+    y = y0 + int((box_h - text_h) / 2) - bbox[1]  # 上下中央になるY座標を計算
+    draw_centered_text(draw, center_x, y, text, font, fill=fill, embedded_color=embedded_color)  # 横中央で描画
+
+
 def fit_camera_half(frame, target_w, target_h):  # カメラ映像を縦横比を保ったまま左半分サイズに中央トリミング＆リサイズする関数
     fh, fw, _ = frame.shape  # 元フレームの高さと幅を取得
     target_ratio = target_w / target_h  # 目標の縦横比を計算
@@ -72,34 +79,29 @@ def draw_start_screen(width=1280, height=720):  # カメラOFF状態で起動時
     draw.rounded_rectangle(
         (x0, y0, x0 + card_w, y0 + card_h),  # カードの矩形範囲
         radius=28 * scale,  # 角の丸み
-        fill=(25, 30, 45, 235),  # 文字が見やすい濃いネイビーのカード背景
-        outline=(240, 150, 20, 255),  # 黄色背景に合うオレンジ系の枠線
-        width=4 * scale,  # 枠線の太さ
+        fill=(255, 255, 255, 255),  # 白いカード背景
     )
 
-    # タイトルと絵文字を描画
-    draw_centered_text(draw, center_x, y0 + 40 * scale, "じゃんけんカメラ", jp_font_start_lg, (255, 255, 255, 255))  # タイトル
-    draw_centered_text(draw, center_x, y0 + 122 * scale, "✊   ✌️   ✋", emoji_font_start, embedded_color=True)  # 3つの手の絵文字
-
-    # ルール説明を描画
-    draw_centered_text(draw, center_x, y0 + 230 * scale, "カメラに手をかざしてコンピュータと対戦！", jp_font_start_sm, (220, 230, 245, 255))  # 説明1
-    draw_centered_text(draw, center_x, y0 + 270 * scale, "あいこのときは勝負が決まるまで続きます", jp_font_start_sm, (220, 230, 245, 255))  # 説明2
+    # タイトルと絵文字をバランスよく配置して描画
+    draw_centered_text(draw, center_x, y0 + 58 * scale, "じゃんけん", jp_font_start_lg, (30, 35, 50, 255))  # タイトル（白背景に映える濃い色）
+    draw_centered_text(draw, center_x, y0 + 162 * scale, "✊ ✌️ ✋", emoji_font_start, embedded_color=True)  # 3つの手の絵文字
 
     # スタートボタン風の案内枠を描画
-    btn_w, btn_h = min(500 * scale, card_w - 80 * scale), 72 * scale  # ボタン枠の幅と高さ
+    btn_w, btn_h = min(500 * scale, card_w - 80 * scale), 76 * scale  # ボタン枠の幅と高さ
     bx0 = center_x - btn_w // 2  # ボタン左端のX座標
-    by0 = y0 + 336 * scale  # ボタン上端のY座標
+    by0 = y0 + 302 * scale  # ボタン上端のY座標
     draw.rounded_rectangle(
         (bx0, by0, bx0 + btn_w, by0 + btn_h),  # ボタンの矩形範囲
         radius=18 * scale,  # 角の丸み
         fill=(45, 145, 240, 240),  # 明るい青色のボタン背景
-        outline=(170, 225, 255, 255),  # 明るい枠線
-        width=3 * scale,  # 枠線の太さ
     )
-    draw_centered_text(draw, center_x, by0 + 18 * scale, "Enter / Space でスタート！", jp_font_start_md, (255, 255, 255, 255))  # ボタン内テキスト
+    btn_text = "Enter / Space でスタート"  # ボタン内テキスト
+    btn_bbox = draw.textbbox((0, 0), btn_text, font=jp_font_start_md)  # 縦方向の中央揃え用に文字範囲を取得
+    btn_text_y = by0 + int((btn_h - (btn_bbox[3] - btn_bbox[1])) / 2) - btn_bbox[1]  # ボタン内で上下中央になるY座標を計算
+    draw_centered_text(draw, center_x, btn_text_y, btn_text, jp_font_start_md, (255, 255, 255, 255))  # ボタン内テキスト
 
     # 下部に終了キーの案内を描画
-    draw_centered_text(draw, center_x, y0 + card_h - 52 * scale, "[Q] 終了", jp_font_start_sm, (180, 195, 215, 255))  # 終了キー案内
+    draw_centered_text(draw, center_x, y0 + 418 * scale, "Qで終了", jp_font_start_sm, (130, 145, 165, 255))  # 終了キー案内
 
     # 合成してからLANCZOSフィルタで目標解像度（1280x720）へ滑らかに縮小
     composed = Image.alpha_composite(pil_img, overlay).convert("RGB")  # 背景とスタート画面を合成してRGBに変換
@@ -127,59 +129,75 @@ def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score, widt
     left_cx = half_w // 2  # 左半分の中央X座標（320px）
     draw.rectangle((0, 0, half_w, 56), fill=(12, 16, 28, 255))  # 左上部のヘッダー帯を描画
     score_str = f"勝ち: {score['win']}   負け: {score['lose']}   あいこ: {score['draw']}"  # スコア文字列を作成
-    draw_centered_text(draw, left_cx, 14, score_str, jp_font_md, (255, 255, 255, 255))  # 左上部にスコアを描画
+    draw_centered_in_box(draw, left_cx, 0, 56, score_str, jp_font_md, (255, 255, 255, 255))  # 左上部に上下中央でスコアを描画
 
-    draw_centered_text(draw, left_cx, 88, "相手の手", jp_font_md, (200, 215, 235, 255))  # 「相手の手」見出しを描画
+    draw_centered_text(draw, left_cx, 108, "相手の手", jp_font_md, (200, 215, 235, 255))  # 「相手の手」見出しを描画
 
     # 相手の手を表示する中央カード
     card_w, card_h = 340, 260  # 相手の手カードのサイズ
     cx0 = left_cx - card_w // 2  # カード左端
-    cy0 = 145  # カード上端
-    border_color = (100, 175, 255, 230)  # デフォルトの枠線色（水色）
-    if "勝ち" in result_text:  # 勝ちのときは緑枠
-        border_color = (80, 235, 130, 255)
-    elif "負け" in result_text:  # 負けのときは赤枠
-        border_color = (255, 100, 100, 255)
-    elif state in ("COUNTDOWN", "DRAW_WAIT") or "あいこ" in result_text:  # 掛け声中・あいこは黄色枠
-        border_color = (255, 215, 70, 255)
+    cy0 = 166  # カード上端
 
     draw.rounded_rectangle(
         (cx0, cy0, cx0 + card_w, cy0 + card_h),  # カードの矩形範囲
         radius=24,  # 角の丸み
         fill=(30, 38, 58, 255),  # カード背景色
-        outline=border_color,  # 状態に応じた枠線色
         width=4,  # 枠線の太さ
     )
 
     if cpu_hand:  # 相手の手が決まっている（またはカウントダウン中の）場合
-        draw_centered_text(draw, left_cx, cy0 + 48, cpu_hand, emoji_font_xl, embedded_color=True)  # 相手の手（✋・✊・✌️）を大きく描画
+        draw_centered_in_box(draw, left_cx, cy0, card_h, cpu_hand, emoji_font_xl, embedded_color=True)  # 相手の手（✋・✊・✌️）をカード中央に大きく描画
     else:  # 待機中の場合
-        draw_centered_text(draw, left_cx, cy0 + 100, "✊ ✌️ ✋", emoji_font_sm, embedded_color=True)  # 待機用の3つの絵文字を描画
+        draw_centered_in_box(draw, left_cx, cy0, card_h, "✊ ✌️ ✋", emoji_font_sm, embedded_color=True)  # 待機用の3つの絵文字をカード中央に描画
 
-    # 勝敗・掛け声メッセージを描画
-    draw_centered_text(draw, left_cx, 455, result_text, jp_font_lg, border_color)  # 掛け声や勝敗結果を大きく表示
+    # 勝敗・掛け声メッセージの色を決定して描画
+    result_color = (255, 255, 255, 255)  # デフォルトは白
+    if "勝ち" in result_text:  # 勝ちのときは明るい緑
+        result_color = (80, 235, 130, 255)
+    elif "負け" in result_text:  # 負けのときは明るい赤
+        result_color = (255, 110, 110, 255)
+    elif state in ("COUNTDOWN", "DRAW_WAIT") or "あいこ" in result_text:  # 掛け声中・あいこは黄色
+        result_color = (255, 224, 70, 255)
+
+    draw_centered_in_box(draw, left_cx, cy0 + card_h + 24, 120, result_text, jp_font_lg, result_color)  # 掛け声や勝敗結果をカード下に中央配置で表示
 
     # 左下部に操作ガイドを描画
     draw.rectangle((0, height - 56, half_w, height), fill=(12, 16, 28, 255))  # 下部ガイド帯を描画
     guide_text = "[Space] 開始   [R] リセット   [Esc] タイトル   [Q] 終了"  # 操作説明文字列
-    draw_centered_text(draw, left_cx, height - 39, guide_text, jp_font_sm, (180, 215, 255, 255))  # 操作ガイドを中央揃えで描画
+    draw_centered_in_box(draw, left_cx, height - 56, 56, guide_text, jp_font_sm, (180, 215, 255, 255))  # 操作ガイドを上下・左右中央で描画
 
     # 中央の仕切り線を描画
     draw.line((half_w, 0, half_w, height), fill=(255, 210, 70, 220), width=4)  # 相手領域とカメラ領域の境界線
 
     # 3. 右半分（丸いカメラ側）のヘッダーと枠線
     draw.rectangle((half_w, 0, width, 56), fill=(12, 16, 28, 255))  # 右上部のヘッダー帯を描画
-    draw_centered_text(draw, right_cx, 14, "あなた（カメラ）", jp_font_md, (255, 255, 255, 255))  # 右側の見出しを描画
+    draw_centered_in_box(draw, right_cx, 0, 56, "あなた", jp_font_md, (255, 255, 255, 255))  # 右側の見出しを上下中央で描画
     draw.ellipse(  # 丸いカメラの周囲に枠線を描画
         (cam_x0, cam_y0, cam_x0 + CAM_DIAMETER, cam_y0 + CAM_DIAMETER),  # 円の外接矩形
-        outline=border_color,  # 状態に応じた枠線色
         width=5,  # 枠線の太さ
     )
 
-    if player_hand:  # 確定した自分の手があればカメラ下部にバッジ表示
-        draw.rounded_rectangle((right_cx - 110, height - 88, right_cx + 110, height - 20), radius=16, fill=(12, 16, 28, 230), outline=border_color, width=2)  # バッジ背景
-        draw.text((right_cx - 90, height - 68), "あなた:", font=jp_font_md, fill=(220, 220, 220, 255))  # ラベル
-        draw.text((right_cx + 26, height - 78), player_hand, font=emoji_font_sm, embedded_color=True)  # 自分の手の絵文字
+    # カメラ下部に今の自分の手の絵文字をリアルタイム表示
+    badge_y0, badge_h = height - 92, 72  # バッジの上端Y座標と高さ
+    draw.rounded_rectangle(  # バッジ背景を描画
+        (right_cx - 135, badge_y0, right_cx + 135, badge_y0 + badge_h),
+        radius=16,
+        fill=(12, 16, 28, 235),
+    )
+    if player_hand:  # 現在の手が認識できている場合は「今の手:」と絵文字をセットで上下・左右中央に配置
+        label = "今の手:"  # ラベル文字列
+        l_bbox = draw.textbbox((0, 0), label, font=jp_font_md)  # ラベルの描画範囲
+        e_bbox = draw.textbbox((0, 0), player_hand, font=emoji_font_sm)  # 絵文字の描画範囲
+        l_w, l_h = l_bbox[2] - l_bbox[0], l_bbox[3] - l_bbox[1]  # ラベルの幅と高さ
+        e_w, e_h = e_bbox[2] - e_bbox[0], e_bbox[3] - e_bbox[1]  # 絵文字の幅と高さ
+        gap = 14  # ラベルと絵文字の間隔
+        start_x = right_cx - (l_w + gap + e_w) // 2  # 全体を左右中央にする開始X座標
+        l_y = badge_y0 + int((badge_h - l_h) / 2) - l_bbox[1]  # ラベルの上下中央Y座標
+        e_y = badge_y0 + int((badge_h - e_h) / 2) - e_bbox[1]  # 絵文字の上下中央Y座標
+        draw.text((start_x - l_bbox[0], l_y), label, font=jp_font_md, fill=(220, 220, 220, 255))  # ラベルを描画
+        draw.text((start_x + l_w + gap - e_bbox[0], e_y), player_hand, font=emoji_font_sm, embedded_color=True)  # 絵文字を描画
+    else:  # 手が認識できていない場合
+        draw_centered_in_box(draw, right_cx, badge_y0, badge_h, "今の手: ---", jp_font_md, (150, 160, 180, 255))  # 未検出表示を上下・左右中央で描画
 
     composed = Image.alpha_composite(canvas, overlay).convert("RGB")  # キャンバスとUIレイヤーを合成してRGBに変換
     return cv2.cvtColor(np.array(composed), cv2.COLOR_RGB2BGR)  # OpenCV用のBGR配列に戻して返す

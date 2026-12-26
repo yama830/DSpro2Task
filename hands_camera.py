@@ -66,7 +66,7 @@ draw_wait_start = 0.0  # あいこ表示を開始した時刻（秒）
 is_aiko = False  # あいこからの再戦中かどうかのフラグ
 fixed_player_hand = None  # 勝負で確定したプレイヤーの手
 cpu_hand = None  # 相手（CPU）の出した手
-result_text = "Spaceキーでじゃんけん！"  # 画面に表示する案内・結果メッセージ
+result_text = "Spaceキーでスタート"  # 画面に表示する案内・結果メッセージ
 score = {"win": 0, "lose": 0, "draw": 0}  # 勝ち・負け・あいこの累計スコア
 
 with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジェスチャー認識器を作成して開始
@@ -207,8 +207,8 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
                 countdown_start = time.monotonic()  # カウントダウン開始時刻を更新
                 fixed_player_hand = None  # 前回のプレイヤーの手をリセット
 
-        # じゃんけんのUI（相手の手の✋・✊・✌️や結果）をフレームに重ねて描画
-        frame = draw_janken_ui(frame, state, fixed_player_hand, cpu_hand, result_text, score)
+        # じゃんけんのUI（相手の手の✋・✊・✌️や、カメラ下の今の自分の手）をフレームに重ねて描画
+        frame = draw_janken_ui(frame, state, current_hand, cpu_hand, result_text, score)
 
         cv2.imshow("Mediapipe gesture and hand landmarks", frame)  # ウィンドウにフレームを表示
         key = cv2.waitKey(1) & 0xFF  # 1ミリ秒キー入力を待機
@@ -228,14 +228,14 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
             is_aiko = False  # あいこフラグをリセット
             fixed_player_hand = None  # プレイヤーの手をクリア
             cpu_hand = None  # 相手の手をクリア
-            result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
+            result_text = "Spaceキーでスタート！"  # メッセージを初期状態に戻す
         elif key == ord("r"):  # Rキーでスコアと状態をリセット
             score = {"win": 0, "lose": 0, "draw": 0}  # スコアを0に戻す
             state = "IDLE"  # 待機状態に戻す
             is_aiko = False  # あいこフラグをリセット
             fixed_player_hand = None  # プレイヤーの手をクリア
             cpu_hand = None  # 相手の手をクリア
-            result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
+            result_text = "Spaceキーでスタート！"  # メッセージを初期状態に戻す
 
 if cap is not None:  # 終了時にカメラが開いていれば解放
     cap.release()  # カメラを解放
