@@ -154,7 +154,7 @@ def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score, widt
     if cpu_hand:  # 相手の手が決まっている（またはカウントダウン中の）場合
         draw_centered_text(draw, left_cx, cy0 + 48, cpu_hand, emoji_font_xl, embedded_color=True)  # 相手の手（✋・✊・✌️）を大きく描画
     else:  # 待機中の場合
-        draw_centered_text(draw, left_cx, cy0 + 100, "✊  ✌️  ✋", emoji_font_sm, embedded_color=True)  # 待機用の3つの絵文字を描画
+        draw_centered_text(draw, left_cx, cy0 + 100, "✊ ✌️ ✋", emoji_font_sm, embedded_color=True)  # 待機用の3つの絵文字を描画
 
     # 勝敗・掛け声メッセージを描画
     draw_centered_text(draw, left_cx, 455, result_text, jp_font_lg, border_color)  # 掛け声や勝敗結果を大きく表示
