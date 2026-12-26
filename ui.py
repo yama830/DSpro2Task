@@ -1,13 +1,30 @@
-import cv2  # 画像の色空間変換やぼかし処理に使うOpenCVライブラリ
+import cv2  # 画像の色空間変換やリサイズに使うOpenCVライブラリ
 import numpy as np  # OpenCVとPillow間で画像配列を変換するためのライブラリ
 from PIL import Image, ImageDraw, ImageFont  # 日本語テキストやカラー絵文字を描画するためのPillowライブラリ
 
-# macOS用の日本語フォント（大・中・小）とカラー絵文字フォントを読み込む
-jp_font_lg = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 48)  # タイトル用の大きい日本語フォント
-jp_font_md = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 28)  # 見出し・結果用の中サイズ日本語フォント
-jp_font_sm = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 22)  # 説明・操作ガイド用の小さい日本語フォント
-emoji_font_lg = ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc", 96)  # 相手・自分の手を表示する絵文字フォント
-emoji_font_md = ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc", 64)  # スタート画面の装飾用絵文字フォント
+# フォントのパス定義
+JP_FONT_PATH = "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"  # macOS用の日本語フォント
+EMOJI_FONT_PATH = "/System/Library/Fonts/Apple Color Emoji.ttc"  # macOS用のカラー絵文字フォント
+
+# 対戦画面UI用のフォントを読み込む
+jp_font_lg = ImageFont.truetype(JP_FONT_PATH, 40)  # 勝敗結果・掛け声用の大きい日本語フォント
+jp_font_md = ImageFont.truetype(JP_FONT_PATH, 28)  # 見出し・スコア用の中サイズ日本語フォント
+jp_font_sm = ImageFont.truetype(JP_FONT_PATH, 20)  # 操作ガイド用の小さい日本語フォント
+emoji_font_xl = ImageFont.truetype(EMOJI_FONT_PATH, 160)  # 相手の手を大きく表示する絵文字フォント
+emoji_font_sm = ImageFont.truetype(EMOJI_FONT_PATH, 48)  # 待機中や自分の手バッジ用の小サイズ絵文字フォント
+
+# スタート画面用（2倍解像度で描いて縮小し、角丸や文字をくっきりさせるための2倍サイズフォント）
+jp_font_start_lg = ImageFont.truetype(JP_FONT_PATH, 104)  # タイトル用（縮小後 52px 相当）
+jp_font_start_md = ImageFont.truetype(JP_FONT_PATH, 60)  # ボタン用（縮小後 30px 相当）
+jp_font_start_sm = ImageFont.truetype(JP_FONT_PATH, 46)  # 説明・ガイド用（縮小後 23px 相当）
+emoji_font_start = ImageFont.truetype(EMOJI_FONT_PATH, 160)  # 絵文字用（縮小後 80px 相当）
+
+
+# 円形カメラ用のアンチエイリアス済みマスク（起動時に1回だけ生成して高速化）
+CAM_DIAMETER = 460  # 円形カメラの直径（ピクセル）
+_mask_2x = Image.new("L", (CAM_DIAMETER * 2, CAM_DIAMETER * 2), 0)  # 2倍解像度の黒マスク画像を作成
+ImageDraw.Draw(_mask_2x).ellipse((0, 0, CAM_DIAMETER * 2 - 1, CAM_DIAMETER * 2 - 1), fill=255)  # 内側に白い真円を描画
+CIRCLE_MASK = _mask_2x.resize((CAM_DIAMETER, CAM_DIAMETER), Image.Resampling.LANCZOS)  # 滑らかに縮小して円形マスク完成
 
 
 def draw_centered_text(draw, center_x, y, text, font, fill=(255, 255, 255, 255), embedded_color=False):  # 指定したX座標を中心にテキストや絵文字を描画する関数
@@ -20,74 +37,149 @@ def draw_centered_text(draw, center_x, y, text, font, fill=(255, 255, 255, 255),
         draw.text((x, y), text, font=font, fill=fill)  # 指定色で描画
 
 
-def draw_start_screen(frame):  # 起動時に表示するスタート画面を描画する関数
-    h, w, _ = frame.shape  # フレームの高さと幅を取得
-    blurred = cv2.GaussianBlur(frame, (31, 31), 0)  # 背景のカメラ映像をぼかして見やすくする
-    pil_img = Image.fromarray(cv2.cvtColor(blurred, cv2.COLOR_BGR2RGB)).convert("RGBA")  # OpenCV(BGR)をPillow(RGBA)に変換
-    overlay = Image.new("RGBA", pil_img.size, (10, 15, 28, 175))  # 画面全体を暗くする半透明オーバーレイを作成
+def fit_camera_half(frame, target_w, target_h):  # カメラ映像を縦横比を保ったまま左半分サイズに中央トリミング＆リサイズする関数
+    fh, fw, _ = frame.shape  # 元フレームの高さと幅を取得
+    target_ratio = target_w / target_h  # 目標の縦横比を計算
+    frame_ratio = fw / fh  # 元フレームの縦横比を計算
+
+    if frame_ratio > target_ratio:  # 横長すぎる場合は左右を均等にトリミング
+        new_w = int(fh * target_ratio)  # 切り出す幅を計算
+        x0 = (fw - new_w) // 2  # 左端の開始位置
+        cropped = frame[:, x0 : x0 + new_w]  # 中央部分を切り出し
+    else:  # 縦長すぎる場合は上下を均等にトリミング
+        new_h = int(fw / target_ratio)  # 切り出す高さを計算
+        y0 = (fh - new_h) // 2  # 上端の開始位置
+        cropped = frame[y0 : y0 + new_h, :]  # 中央部分を切り出し
+
+    return cv2.resize(cropped, (target_w, target_h), interpolation=cv2.INTER_LINEAR)  # 目標サイズにリサイズして返す
+
+
+def draw_start_screen(width=1280, height=720):  # カメラOFF状態で起動時に表示する高画質スタート画面を生成する関数
+    # 2倍解像度（スーパーサンプリング）で描画してからLANCZOS縮小することで、角丸や文字のジャギーを無くす
+    scale = 2  # スーパーサンプリング倍率
+    w, h = width * scale, height * scale  # 内部描画用の2倍サイズ
+    pil_img = Image.new("RGBA", (w, h), (255, 224, 70, 255))  # カメラを使わない黄色の背景画像を作成
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))  # カードや文字を描くための透明レイヤーを作成
     draw = ImageDraw.Draw(overlay)  # オーバーレイ用の描画オブジェクトを作成
 
     center_x = w // 2  # 画面中央のX座標
-    card_w = min(640, w - 40)  # 中央カードの幅（画面幅に収まるよう調整）
-    card_h = min(440, h - 40)  # 中央カードの高さ
+    card_w = min(760 * scale, w - 80 * scale)  # 中央カードの幅
+    card_h = min(500 * scale, h - 80 * scale)  # 中央カードの高さ
     x0 = center_x - card_w // 2  # カード左端のX座標
     y0 = h // 2 - card_h // 2  # カード上端のY座標
 
     # スタート画面のメインカードを描画
     draw.rounded_rectangle(
         (x0, y0, x0 + card_w, y0 + card_h),  # カードの矩形範囲
-        radius=24,  # 角の丸み
-        fill=(20, 28, 45, 225),  # 濃い半透明ネイビーの背景
-        outline=(110, 195, 255, 240),  # 水色の枠線
-        width=3,  # 枠線の太さ
+        radius=28 * scale,  # 角の丸み
+        fill=(25, 30, 45, 235),  # 文字が見やすい濃いネイビーのカード背景
+        outline=(240, 150, 20, 255),  # 黄色背景に合うオレンジ系の枠線
+        width=4 * scale,  # 枠線の太さ
     )
 
     # タイトルと絵文字を描画
-    draw_centered_text(draw, center_x, y0 + 34, "じゃんけんカメラ", jp_font_lg, (255, 255, 255, 255))  # タイトル
-    draw_centered_text(draw, center_x, y0 + 106, "✊   ✌️   ✋", emoji_font_md, embedded_color=True)  # 3つの手の絵文字
+    draw_centered_text(draw, center_x, y0 + 40 * scale, "じゃんけんカメラ", jp_font_start_lg, (255, 255, 255, 255))  # タイトル
+    draw_centered_text(draw, center_x, y0 + 122 * scale, "✊   ✌️   ✋", emoji_font_start, embedded_color=True)  # 3つの手の絵文字
 
     # ルール説明を描画
-    draw_centered_text(draw, center_x, y0 + 196, "カメラに手をかざしてコンピュータと対戦！", jp_font_sm, (220, 230, 245, 255))  # 説明1
-    draw_centered_text(draw, center_x, y0 + 232, "あいこのときは勝負が決まるまで続きます", jp_font_sm, (220, 230, 245, 255))  # 説明2
+    draw_centered_text(draw, center_x, y0 + 230 * scale, "カメラに手をかざしてコンピュータと対戦！", jp_font_start_sm, (220, 230, 245, 255))  # 説明1
+    draw_centered_text(draw, center_x, y0 + 270 * scale, "あいこのときは勝負が決まるまで続きます", jp_font_start_sm, (220, 230, 245, 255))  # 説明2
 
     # スタートボタン風の案内枠を描画
-    btn_w, btn_h = min(440, card_w - 60), 64  # ボタン枠の幅と高さ
+    btn_w, btn_h = min(500 * scale, card_w - 80 * scale), 72 * scale  # ボタン枠の幅と高さ
     bx0 = center_x - btn_w // 2  # ボタン左端のX座標
-    by0 = y0 + 292  # ボタン上端のY座標
+    by0 = y0 + 336 * scale  # ボタン上端のY座標
     draw.rounded_rectangle(
         (bx0, by0, bx0 + btn_w, by0 + btn_h),  # ボタンの矩形範囲
-        radius=16,  # 角の丸み
-        fill=(45, 145, 240, 235),  # 明るい青色のボタン背景
+        radius=18 * scale,  # 角の丸み
+        fill=(45, 145, 240, 240),  # 明るい青色のボタン背景
         outline=(170, 225, 255, 255),  # 明るい枠線
-        width=2,  # 枠線の太さ
+        width=3 * scale,  # 枠線の太さ
     )
-    draw_centered_text(draw, center_x, by0 + 16, "Enter / Space でスタート！", jp_font_md, (255, 255, 255, 255))  # ボタン内テキスト
+    draw_centered_text(draw, center_x, by0 + 18 * scale, "Enter / Space でスタート！", jp_font_start_md, (255, 255, 255, 255))  # ボタン内テキスト
 
     # 下部に終了キーの案内を描画
-    draw_centered_text(draw, center_x, y0 + card_h - 46, "[Q] 終了", jp_font_sm, (180, 195, 215, 255))  # 終了キー案内
+    draw_centered_text(draw, center_x, y0 + card_h - 52 * scale, "[Q] 終了", jp_font_start_sm, (180, 195, 215, 255))  # 終了キー案内
 
+    # 合成してからLANCZOSフィルタで目標解像度（1280x720）へ滑らかに縮小
     composed = Image.alpha_composite(pil_img, overlay).convert("RGB")  # 背景とスタート画面を合成してRGBに変換
+    composed = composed.resize((width, height), Image.Resampling.LANCZOS)  # 高品質フィルタで縮小してアンチエイリアス適用
     return cv2.cvtColor(np.array(composed), cv2.COLOR_RGB2BGR)  # OpenCV用のBGR配列に戻して返す
 
 
-def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score):  # 対戦画面のUI（相手の手や結果）をフレームに描画する関数
-    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA")  # OpenCV(BGR)画像をPillow(RGBA)画像に変換
-    overlay = Image.new("RGBA", pil_img.size, (0, 0, 0, 0))  # 半透明パネルを描くための透明レイヤーを作成
-    draw = ImageDraw.Draw(overlay)  # レイヤー用の描画オブジェクトを作成
+def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score, width=1280, height=720):  # 左半分に相手領域、右半分に丸いカメラを表示する対戦画面を描画する関数
+    half_w = width // 2  # 画面の半分の幅（640px）
 
-    draw.rounded_rectangle((15, 15, 490, 270), radius=16, fill=(20, 20, 30, 190))  # 左上に半透明の背景パネルを描画
-    score_str = f"勝ち:{score['win']}  負け:{score['lose']}  あいこ:{score['draw']}"  # スコア文字列を作成
-    draw.text((30, 28), score_str, font=jp_font_md, fill=(255, 255, 255, 255))  # パネル上部にスコアを描画
+    # 1. 全体のキャンバスを作成し、右半分に円形トリミングしたカメラ映像を配置
+    canvas = Image.new("RGBA", (width, height), (20, 26, 40, 255))  # 全体の背景キャンバスを作成
+    cam_sq = fit_camera_half(frame, CAM_DIAMETER, CAM_DIAMETER)  # カメラ映像を正方形に中央トリミング＆リサイズ
+    cam_pil = Image.fromarray(cv2.cvtColor(cam_sq, cv2.COLOR_BGR2RGB)).convert("RGBA")  # Pillow画像に変換
+    right_cx = half_w + half_w // 2  # 右半分の中央X座標（960px）
+    cam_cy = 370  # 円形カメラの中心Y座標
+    cam_x0 = right_cx - CAM_DIAMETER // 2  # 円形カメラの左端X座標
+    cam_y0 = cam_cy - CAM_DIAMETER // 2  # 円形カメラの上端Y座標
+    canvas.paste(cam_pil, (cam_x0, cam_y0), CIRCLE_MASK)  # 円形マスクを使って丸く切り抜いて貼り付け
 
-    draw.text((30, 72), "相手の手:", font=jp_font_md, fill=(220, 220, 220, 255))  # 「相手の手:」ラベルを描画
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))  # UI要素を描くための透明レイヤーを作成
+    draw = ImageDraw.Draw(overlay)  # 描画オブジェクトを作成
+
+    # 2. 左半分（相手領域）の描画
+    left_cx = half_w // 2  # 左半分の中央X座標（320px）
+    draw.rectangle((0, 0, half_w, 56), fill=(12, 16, 28, 255))  # 左上部のヘッダー帯を描画
+    score_str = f"勝ち: {score['win']}   負け: {score['lose']}   あいこ: {score['draw']}"  # スコア文字列を作成
+    draw_centered_text(draw, left_cx, 14, score_str, jp_font_md, (255, 255, 255, 255))  # 左上部にスコアを描画
+
+    draw_centered_text(draw, left_cx, 88, "相手の手", jp_font_md, (200, 215, 235, 255))  # 「相手の手」見出しを描画
+
+    # 相手の手を表示する中央カード
+    card_w, card_h = 340, 260  # 相手の手カードのサイズ
+    cx0 = left_cx - card_w // 2  # カード左端
+    cy0 = 145  # カード上端
+    border_color = (100, 175, 255, 230)  # デフォルトの枠線色（水色）
+    if "勝ち" in result_text:  # 勝ちのときは緑枠
+        border_color = (80, 235, 130, 255)
+    elif "負け" in result_text:  # 負けのときは赤枠
+        border_color = (255, 100, 100, 255)
+    elif state in ("COUNTDOWN", "DRAW_WAIT") or "あいこ" in result_text:  # 掛け声中・あいこは黄色枠
+        border_color = (255, 215, 70, 255)
+
+    draw.rounded_rectangle(
+        (cx0, cy0, cx0 + card_w, cy0 + card_h),  # カードの矩形範囲
+        radius=24,  # 角の丸み
+        fill=(30, 38, 58, 255),  # カード背景色
+        outline=border_color,  # 状態に応じた枠線色
+        width=4,  # 枠線の太さ
+    )
+
     if cpu_hand:  # 相手の手が決まっている（またはカウントダウン中の）場合
-        draw.text((175, 65), cpu_hand, font=emoji_font_lg, embedded_color=True)  # 相手の手（✋・✊・✌️）をカラー絵文字で描画
+        draw_centered_text(draw, left_cx, cy0 + 48, cpu_hand, emoji_font_xl, embedded_color=True)  # 相手の手（✋・✊・✌️）を大きく描画
+    else:  # 待機中の場合
+        draw_centered_text(draw, left_cx, cy0 + 100, "✊  ✌️  ✋", emoji_font_sm, embedded_color=True)  # 待機用の3つの絵文字を描画
 
-    if player_hand:  # 自分の手が決まっている場合
-        draw.text((300, 65), player_hand, font=emoji_font_lg, embedded_color=True)  # 自分の手も並べて描画
+    # 勝敗・掛け声メッセージを描画
+    draw_centered_text(draw, left_cx, 455, result_text, jp_font_lg, border_color)  # 掛け声や勝敗結果を大きく表示
 
-    draw.text((30, 180), result_text, font=jp_font_md, fill=(255, 230, 90, 255))  # 掛け声や勝敗メッセージを描画
-    draw.text((30, 226), "[Space]開始 [R]リセット [Esc]タイトル [Q]終了", font=jp_font_sm, fill=(180, 220, 255, 255))  # 操作ガイドを描画
+    # 左下部に操作ガイドを描画
+    draw.rectangle((0, height - 56, half_w, height), fill=(12, 16, 28, 255))  # 下部ガイド帯を描画
+    guide_text = "[Space] 開始   [R] リセット   [Esc] タイトル   [Q] 終了"  # 操作説明文字列
+    draw_centered_text(draw, left_cx, height - 39, guide_text, jp_font_sm, (180, 215, 255, 255))  # 操作ガイドを中央揃えで描画
 
-    composed = Image.alpha_composite(pil_img, overlay).convert("RGB")  # カメラ映像とUIレイヤーを合成してRGBに変換
+    # 中央の仕切り線を描画
+    draw.line((half_w, 0, half_w, height), fill=(255, 210, 70, 220), width=4)  # 相手領域とカメラ領域の境界線
+
+    # 3. 右半分（丸いカメラ側）のヘッダーと枠線
+    draw.rectangle((half_w, 0, width, 56), fill=(12, 16, 28, 255))  # 右上部のヘッダー帯を描画
+    draw_centered_text(draw, right_cx, 14, "あなた（カメラ）", jp_font_md, (255, 255, 255, 255))  # 右側の見出しを描画
+    draw.ellipse(  # 丸いカメラの周囲に枠線を描画
+        (cam_x0, cam_y0, cam_x0 + CAM_DIAMETER, cam_y0 + CAM_DIAMETER),  # 円の外接矩形
+        outline=border_color,  # 状態に応じた枠線色
+        width=5,  # 枠線の太さ
+    )
+
+    if player_hand:  # 確定した自分の手があればカメラ下部にバッジ表示
+        draw.rounded_rectangle((right_cx - 110, height - 88, right_cx + 110, height - 20), radius=16, fill=(12, 16, 28, 230), outline=border_color, width=2)  # バッジ背景
+        draw.text((right_cx - 90, height - 68), "あなた:", font=jp_font_md, fill=(220, 220, 220, 255))  # ラベル
+        draw.text((right_cx + 26, height - 78), player_hand, font=emoji_font_sm, embedded_color=True)  # 自分の手の絵文字
+
+    composed = Image.alpha_composite(canvas, overlay).convert("RGB")  # キャンバスとUIレイヤーを合成してRGBに変換
     return cv2.cvtColor(np.array(composed), cv2.COLOR_RGB2BGR)  # OpenCV用のBGR配列に戻して返す

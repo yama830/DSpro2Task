@@ -70,26 +70,33 @@ result_text = "Spaceキーでじゃんけん！"  # 画面に表示する案内�
 score = {"win": 0, "lose": 0, "draw": 0}  # 勝ち・負け・あいこの累計スコア
 
 with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジェスチャー認識器を作成して開始
-    # カメラをオープン（元のコード）
-    cap = cv2.VideoCapture(0)  # デフォルトカメラ（0番）を開く
+    cap = None  # スタート画面中はカメラをOFFにするためNoneで初期化
     last_timestamp_ms = 0  # 直前フレームのタイムスタンプ（ミリ秒）
+    start_screen_img = draw_start_screen()  # スタート画面の画像をあらかじめ生成しておく
 
-    while cap.isOpened():  # カメラが開いている間ループを回す
+    while True:  # 終了キーが押されるまでループを回す
+        # スタート画面表示中の処理（カメラはOFFのまま）
+        if state == "START":  # スタート画面の場合
+            if cap is not None:  # カメラが開いていれば閉じてOFFにする
+                cap.release()  # カメラデバイスを解放
+                cap = None  # カメラ変数をNoneに戻す
+            cv2.imshow("Mediapipe gesture and hand landmarks", start_screen_img)  # スタート画面をウィンドウに表示
+            key = cv2.waitKey(30) & 0xFF  # 30ミリ秒キー入力を待機
+            if key == ord("q"):  # Qキーで終了
+                break
+            elif key in (13, ord(" ")):  # Enterキー(13)またはSpaceキーでカメラをONにしてゲーム画面へ移行
+                cap = cv2.VideoCapture(0)  # ここで初めてデフォルトカメラ（0番）を開く
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)  # カメラ解像度の幅をHD(1280)に設定
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)  # カメラ解像度の高さをHD(720)に設定
+                if not cap.isOpened():  # カメラを開けなかった場合は終了
+                    break
+                state = "IDLE"  # 待機画面（カメラ対戦画面）へ切り替え
+            continue  # スタート画面中はカメラ読み込み・推論をスキップして次のループへ
+
         rat, frame = cap.read()  # カメラから1フレーム取得する
 
         if not rat:  # 読み込みに失敗したらループ終了
             break
-
-        # スタート画面表示中の処理
-        if state == "START":  # スタート画面の場合
-            frame = draw_start_screen(frame)  # ui.pyのスタート画面を描画
-            cv2.imshow("Mediapipe gesture and hand landmarks", frame)  # ウィンドウに表示
-            key = cv2.waitKey(1) & 0xFF  # キー入力を待機
-            if key == ord("q"):  # Qキーで終了
-                break
-            elif key in (13, ord(" ")):  # Enterキー(13)またはSpaceキーでゲーム画面へ移行
-                state = "IDLE"  # 待機画面（カメラ対戦画面）へ切り替え
-            continue  # スタート画面中は推論をスキップして次のフレームへ
 
         # BGR -> RGBに変換して Mediapipe用のImageを作成
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV(BGR)をMediaPipe用(RGB)に変換
@@ -213,7 +220,10 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
             countdown_start = time.monotonic()  # 開始時刻を記録
             is_aiko = False  # 新規勝負なのであいこフラグをリセット
             fixed_player_hand = None  # 前回のプレイヤーの手をリセット
-        elif key == 27:  # Escキー(27)でスタート画面へ戻る
+        elif key == 27:  # Escキー(27)でカメラをOFFにしてスタート画面へ戻る
+            if cap is not None:  # カメラが開いていれば解放
+                cap.release()  # カメラデバイスを解放してOFFにする
+                cap = None  # カメラ変数をNoneに戻す
             state = "START"  # スタート画面へ移行
             is_aiko = False  # あいこフラグをリセット
             fixed_player_hand = None  # プレイヤーの手をクリア
@@ -227,5 +237,6 @@ with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジ
             cpu_hand = None  # 相手の手をクリア
             result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
 
-cap.release()  # カメラを解放
+if cap is not None:  # 終了時にカメラが開いていれば解放
+    cap.release()  # カメラを解放
 cv2.destroyAllWindows()  # 開いたウィンドウをすべて閉じる
