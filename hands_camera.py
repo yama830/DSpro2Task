@@ -1,93 +1,196 @@
-import time
-import cv2
-import mediapipe as mp
-from mediapipe.tasks.python import BaseOptions,vision
-from huggingface_hub import hf_hub_download
+import random  # 相手の手をランダムに選ぶための標準ライブラリ
+import time  # タイムスタンプ生成やカウントダウン計測に使う標準ライブラリ
 
-# gesture_recognizer.taskをhugginfaceからダウンロードする
+import cv2  # カメラ映像の取得・描画・ウィンドウ表示を行うOpenCVライブラリ
+import mediapipe as mp  # 手の骨格検出・ジェスチャー認識を行うMediaPipeライブラリ
+import numpy as np  # OpenCVとPillow間で画像配列を変換するためのライブラリ
+from huggingface_hub import hf_hub_download  # Hugging Faceからモデルをダウンロードする関数
+from mediapipe.tasks.python import BaseOptions, vision  # MediaPipe Tasks APIの設定とVisionモジュール
+from PIL import Image, ImageDraw, ImageFont  # 日本語や絵文字（✋・✊・✌️）を描画するためのPillowライブラリ
+
+# MediaPipeのジェスチャー名 -> じゃんけんの手（絵文字）への対応表
+GESTURE_TO_HAND = {
+    "Closed_Fist": "✊",  # 握りこぶし -> グー
+    "Victory": "✌️",  # ピースサイン -> チョキ
+    "Open_Palm": "✋",  # 開いた手のひら -> パー
+}
+HANDS = ["✊", "✌️", "✋"]  # 相手（CPU）が出す手の候補リスト
+
+# macOS用の日本語フォントとカラー絵文字フォントを読み込む
+jp_font = ImageFont.truetype("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc", 28)  # 日本語テキスト用フォント
+emoji_font = ImageFont.truetype("/System/Library/Fonts/Apple Color Emoji.ttc", 96)  # 相手・自分の手を表示する絵文字フォント
+
+
+def judge_janken(player_hand, cpu_hand):  # プレイヤーと相手の手から勝敗を判定する関数
+    if player_hand == cpu_hand:  # 同じ手ならあいこ
+        return "draw"  # あいこを返す
+    if (player_hand, cpu_hand) in {("✊", "✌️"), ("✌️", "✋"), ("✋", "✊")}:  # プレイヤーの勝ちパターンに一致するか判定
+        return "win"  # 勝ちを返す
+    return "lose"  # それ以外は負けを返す
+
+
+def draw_janken_ui(frame, state, player_hand, cpu_hand, result_text, score):  # じゃんけんのUI（相手の手や結果）をフレームに描画する関数
+    pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA")  # OpenCV(BGR)画像をPillow(RGBA)画像に変換
+    overlay = Image.new("RGBA", pil_img.size, (0, 0, 0, 0))  # 半透明パネルを描くための透明レイヤーを作成
+    draw = ImageDraw.Draw(overlay)  # レイヤー用の描画オブジェクトを作成
+
+    draw.rounded_rectangle((15, 15, 430, 265), radius=16, fill=(20, 20, 30, 190))  # 左上に半透明の背景パネルを描画
+    score_str = f"勝ち:{score['win']}  負け:{score['lose']}  あいこ:{score['draw']}"  # スコア文字列を作成
+    draw.text((30, 28), score_str, font=jp_font, fill=(255, 255, 255, 255))  # パネル上部にスコアを描画
+
+    draw.text((30, 72), "相手の手:", font=jp_font, fill=(220, 220, 220, 255))  # 「相手の手:」ラベルを描画
+    if cpu_hand:  # 相手の手が決まっている（またはカウントダウン中の）場合
+        draw.text((175, 65), cpu_hand, font=emoji_font, embedded_color=True)  # 相手の手（✋・✊・✌️）をカラー絵文字で描画
+
+    if player_hand:  # 自分の手が決まっている場合
+        draw.text((300, 65), player_hand, font=emoji_font, embedded_color=True)  # 自分の手も並べて描画
+
+    draw.text((30, 180), result_text, font=jp_font, fill=(255, 230, 90, 255))  # 掛け声や勝敗メッセージを描画
+    draw.text((30, 222), "[Space]開始 [R]リセット [Q]終了", font=jp_font, fill=(180, 220, 255, 255))  # 操作ガイドを描画
+
+    composed = Image.alpha_composite(pil_img, overlay).convert("RGB")  # カメラ映像とUIレイヤーを合成してRGBに変換
+    return cv2.cvtColor(np.array(composed), cv2.COLOR_RGB2BGR)  # OpenCV用のBGR配列に戻して返す
+
+
+# gesture_recognizer.taskをhuggingfaceからダウンロードする
 model_path = hf_hub_download(
-    repo_id='litert-community/MediaPipe-GestureRecognizer',
-    filename='gesture_recognizer.task'
+    repo_id="litert-community/MediaPipe-GestureRecognizer",  # モデルのリポジトリID
+    filename="gesture_recognizer.task",  # ダウンロードするモデルファイル名
 )
 
 # 描画用のユーティリティとスタイルを取得
-drawing_utils = vision.drawing_utils
-drawing_styles = vision.drawing_styles
-HAND_CONNECTIONS = vision.HandLandmarksConnections.HAND_CONNECTIONS
+drawing_utils = vision.drawing_utils  # 手の骨格を描画するユーティリティ
+drawing_styles = vision.drawing_styles  # デフォルトの描画スタイル
+HAND_CONNECTIONS = vision.HandLandmarksConnections.HAND_CONNECTIONS  # 手の21関節の接続定義
 
-# GestureRecognizerの設定（最大2本の手を検出する）
+# GestureRecognizerの設定
 options = vision.GestureRecognizerOptions(
-    base_options=BaseOptions(model_asset_path=model_path),
-    running_mode=vision.RunningMode.VIDEO,
-    num_hands=2
+    base_options=BaseOptions(model_asset_path=model_path),  # モデルのパスを指定
+    running_mode=vision.RunningMode.VIDEO,  # 動画ストリーム用のVIDEOモードを指定
+    num_hands=2,  # 最大2本の手を検出する設定
 )
 
-with vision.GestureRecognizer.create_from_options(options) as recognizer:
+# じゃんけんの状態管理用変数
+state = "IDLE"  # ゲーム状態（"IDLE": 待機, "COUNTDOWN": 掛け声中, "RESULT": 結果表示）
+countdown_start = 0.0  # カウントダウン開始時刻（秒）
+fixed_player_hand = None  # 勝負で確定したプレイヤーの手
+cpu_hand = None  # 相手（CPU）の出した手
+result_text = "Spaceキーでじゃんけん！"  # 画面に表示する案内・結果メッセージ
+score = {"win": 0, "lose": 0, "draw": 0}  # 勝ち・負け・あいこの累計スコア
 
-    # カメラをオープン
-    cap = cv2.VideoCapture(0)
-    last_timestamp_ms = 0
+with vision.GestureRecognizer.create_from_options(options) as recognizer:  # ジェスチャー認識器を作成して開始
+    # カメラをオープン（元のコード）
+    cap = cv2.VideoCapture(0)  # デフォルトカメラ（0番）を開く
+    last_timestamp_ms = 0  # 直前フレームのタイムスタンプ（ミリ秒）
 
-    while cap.isOpened():
+    while cap.isOpened():  # カメラが開いている間ループを回す
+        rat, frame = cap.read()  # カメラから1フレーム取得する
 
-        rat,frame = cap.read()
-
-        if not rat:
+        if not rat:  # 読み込みに失敗したらループ終了
             break
 
         # BGR -> RGBに変換して Mediapipe用のImageを作成
-        rgb_frame = cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV(BGR)をMediaPipe用(RGB)に変換
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)  # MediaPipe Imageを作成
 
         # 単調増加するタイムスタンプ（ミリ秒）を生成
-        timestamp_ms = int(time.monotonic() * 1000)
-        if timestamp_ms <= last_timestamp_ms:
+        timestamp_ms = int(time.monotonic() * 1000)  # 現在時刻をミリ秒に変換
+        if timestamp_ms <= last_timestamp_ms:  # 前回以下になった場合は1ミリ秒進める
             timestamp_ms = last_timestamp_ms + 1
-        last_timestamp_ms = timestamp_ms
+        last_timestamp_ms = timestamp_ms  # 今回のタイムスタンプを保存
 
         # ジェスチャーと骨格を推論
-        result = recognizer.recognize_for_video(mp_image,timestamp_ms)
+        result = recognizer.recognize_for_video(mp_image, timestamp_ms)  # フレームから手の骨格とジェスチャーを推論
+
+        current_hand = None  # このフレームで認識されたプレイヤーのじゃんけんの手を初期化
 
         # 検出された手ごとに骨格とラベルを描画する
-        if result.hand_landmarks:
+        if result.hand_landmarks:  # 手が検出された場合
             # カメラフレームの高さ（height）と幅（width）を取得
+            h, w, _ = frame.shape  # フレームの高さと幅を取得
 
-            h,w,_ = frame.shape
-
-            for i,landmarks in enumerate(result.hand_landmarks):
+            for i, landmarks in enumerate(result.hand_landmarks):  # 検出された各手について処理
                 # 手の21点の骨格と接続線を描画
-
                 drawing_utils.draw_landmarks(
-                    image=frame,
-                    landmark_list=landmarks,
-                    connections=HAND_CONNECTIONS,
-                    landmark_drawing_spec=drawing_styles.get_default_hand_landmarks_style(),
-                    connection_drawing_spec=drawing_styles.get_default_hand_connections_style(),
+                    image=frame,  # 描画先フレーム
+                    landmark_list=landmarks,  # 21関節の座標リスト
+                    connections=HAND_CONNECTIONS,  # 関節の接続線
+                    landmark_drawing_spec=drawing_styles.get_default_hand_landmarks_style(),  # 点のスタイル
+                    connection_drawing_spec=drawing_styles.get_default_hand_connections_style(),  # 線のスタイル
                 )
 
                 # ジェスチャー名と各スコアを取得
-                gesture_text = ""
-                if result.gestures and i < len(result.gestures) and result.gestures[i]:
-                    top_gesture = result.gestures[i][0]
-                    gesture_text = f"{top_gesture.category_name} ({top_gesture.score: .2f})"
+                gesture_text = ""  # 表示するジェスチャー文字列を初期化
+                if result.gestures and i < len(result.gestures) and result.gestures[i]:  # ジェスチャー結果がある場合
+                    top_gesture = result.gestures[i][0]  # 最も信頼度の高いジェスチャーを取得
+                    gesture_text = f"{top_gesture.category_name} ({top_gesture.score: .2f})"  # ジェスチャー名とスコアを整形
 
-                # 手首（0番）の少し上にテキストを表示
-                wrist = landmarks[0]
-                x, y = int(wrist.x * w), int(wrist.y * h) - 15
-               
-                cv2.putText(
-                    frame,
-                    gesture_text,
-                    (max(10, x - 50),max(30,y)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.8,
-                    (0,255,0),
-                    2,
-                    cv2.LINE_AA,
+                    # じゃんけんの手（✊・✌️・✋）に該当し、スコアが0.5以上なら採用
+                    if (
+                        current_hand is None  # まだこのフレームの手が決まっておらず
+                        and top_gesture.category_name in GESTURE_TO_HAND  # グー・チョキ・パーのいずれかで
+                        and top_gesture.score >= 0.5  # 信頼度が0.5以上なら
+                    ):
+                        current_hand = GESTURE_TO_HAND[top_gesture.category_name]  # 現在の手として保存
+
+                # 手首（0番）の少し上にテキストを表示（元のコード）
+                wrist = landmarks[0]  # 手首ランドマークを取得
+                x, y = int(wrist.x * w), int(wrist.y * h) - 15  # ピクセル座標に変換して少し上にずらす
+
+                cv2.putText(  # ジェスチャー名とスコアをOpenCVで描画
+                    frame,  # 描画先フレーム
+                    gesture_text,  # 描画する文字列
+                    (max(10, x - 50), max(30, y)),  # 画面外に出ないように調整した座標
+                    cv2.FONT_HERSHEY_SIMPLEX,  # フォント種類
+                    0.8,  # フォントサイズ
+                    (0, 255, 0),  # 文字色（緑）
+                    2,  # 線の太さ
+                    cv2.LINE_AA,  # アンチエイリアス設定
                 )
-        cv2.imshow("Mediapipe gesture and hand landmarks",frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
 
-cap.release()
-cv2.destroyAllWindows()
+        # じゃんけんのカウントダウンと勝敗判定
+        if state == "COUNTDOWN":  # カウントダウン中の場合
+            elapsed = time.monotonic() - countdown_start  # 開始からの経過時間（秒）を計算
+            cpu_hand = HANDS[int(elapsed * 10) % len(HANDS)]  # 0.1秒ごとに相手の手（✊・✌️・✋）を切り替え表示
+
+            if elapsed < 0.8:  # 0.8秒未満
+                result_text = "じゃん..."  # 掛け声1
+            elif elapsed < 1.6:  # 0.8秒〜1.6秒未満
+                result_text = "けん..."  # 掛け声2
+            else:  # 1.6秒以降
+                result_text = "ぽん！"  # 掛け声3
+
+            if elapsed >= 1.8:  # 1.8秒経過したら判定を行う
+                if current_hand is not None:  # プレイヤーの手が認識できている場合
+                    fixed_player_hand = current_hand  # プレイヤーの手を確定
+                    cpu_hand = random.choice(HANDS)  # 相手の手を✋・✊・✌️からランダム決定
+                    outcome = judge_janken(fixed_player_hand, cpu_hand)  # 勝敗を判定
+                    score[outcome] += 1  # スコアを更新
+                    result_text = {"win": "あなたの勝ち！", "lose": "あなたの負け...", "draw": "あいこ！"}[outcome]  # 結果メッセージを設定
+                    state = "RESULT"  # 結果表示状態へ移行
+                elif elapsed >= 2.8:  # 2.8秒待っても手が認識できなかった場合
+                    fixed_player_hand = None  # プレイヤーの手をクリア
+                    cpu_hand = None  # 相手の手をクリア
+                    result_text = "手が認識できませんでした"  # エラーメッセージを設定
+                    state = "IDLE"  # 待機状態へ戻す
+
+        # じゃんけんのUI（相手の手の✋・✊・✌️や結果）をフレームに重ねて描画
+        frame = draw_janken_ui(frame, state, fixed_player_hand, cpu_hand, result_text, score)
+
+        cv2.imshow("Mediapipe gesture and hand landmarks", frame)  # ウィンドウにフレームを表示
+        key = cv2.waitKey(1) & 0xFF  # 1ミリ秒キー入力を待機
+        if key == ord("q"):  # Qキーで終了
+            break
+        elif key == ord(" ") and state != "COUNTDOWN":  # Spaceキーでじゃんけん開始
+            state = "COUNTDOWN"  # カウントダウン状態へ移行
+            countdown_start = time.monotonic()  # 開始時刻を記録
+            fixed_player_hand = None  # 前回のプレイヤーの手をリセット
+        elif key == ord("r"):  # Rキーでスコアと状態をリセット
+            score = {"win": 0, "lose": 0, "draw": 0}  # スコアを0に戻す
+            state = "IDLE"  # 待機状態に戻す
+            fixed_player_hand = None  # プレイヤーの手をクリア
+            cpu_hand = None  # 相手の手をクリア
+            result_text = "Spaceキーでじゃんけん！"  # メッセージを初期状態に戻す
+
+cap.release()  # カメラを解放
+cv2.destroyAllWindows()  # 開いたウィンドウをすべて閉じる
